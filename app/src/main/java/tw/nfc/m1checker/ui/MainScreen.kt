@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,9 +30,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
@@ -45,8 +49,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -54,6 +60,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -83,7 +91,12 @@ import androidx.compose.ui.unit.dp
 import tw.nfc.m1checker.domain.Block0Info
 import tw.nfc.m1checker.domain.CardClassifier
 import tw.nfc.m1checker.domain.EncryptionClassification
+import tw.nfc.m1checker.domain.FormatOverallStatus
+import tw.nfc.m1checker.domain.FormatReport
+import tw.nfc.m1checker.domain.M1AccessBits
 import tw.nfc.m1checker.domain.ScanResult
+import tw.nfc.m1checker.domain.SectorFormatResult
+import tw.nfc.m1checker.domain.SectorFormatStatus
 import tw.nfc.m1checker.domain.SectorResult
 import tw.nfc.m1checker.ui.theme.StatusPalette
 import tw.nfc.m1checker.ui.theme.rememberStatusPalette
@@ -96,11 +109,21 @@ fun MainScreen(
     onToggleStandardPublicKeys: (Boolean) -> Unit,
     onSelectHistoryItem: (ScanResult) -> Unit,
     onClearHistory: () -> Unit,
-    onSelectSector: (SectorResult?) -> Unit
+    onSelectSector: (SectorResult?) -> Unit,
+    onArmFormatMode: (expectedUidHex: String?, customKeyHex: String?) -> Unit,
+    onCancelFormatMode: () -> Unit,
+    onDismissFormatReport: () -> Unit
 ) {
     val palette = rememberStatusPalette()
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
+    var formatDialogSuggestedUid by remember { mutableStateOf<String?>(null) }
+    var showFormatConfirmDialog by remember { mutableStateOf(false) }
+
+    val isFormatActive = state.formatMode !is FormatModeState.Idle
+    val canStartFormat = state.nfcAvailability == NfcAvailability.READY &&
+        !state.isScanning &&
+        state.formatMode is FormatModeState.Idle
 
     Scaffold(
         topBar = {
@@ -113,9 +136,17 @@ fun MainScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "無加密 / 半加密 / 全加密 唯讀檢測",
+                            text = if (isFormatActive) {
+                                "出廠空卡格式化模式（寫入待命）"
+                            } else {
+                                "無加密 / 半加密 / 全加密 檢測與空卡格式化"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isFormatActive) {
+                                palette.semiEncryptedFg
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                 },
@@ -123,6 +154,20 @@ fun MainScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
                 actions = {
+                    IconButton(
+                        enabled = canStartFormat,
+                        onClick = {
+                            formatDialogSuggestedUid = state.currentResult
+                                ?.takeIf { it.cardSpec.isLikelyMifareClassic }
+                                ?.uidHex
+                            showFormatConfirmDialog = true
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CleaningServices,
+                            contentDescription = "格式化為出廠空卡"
+                        )
+                    }
                     IconButton(onClick = { showHistorySheet = true }) {
                         BadgedBox(
                             badge = {
@@ -163,6 +208,26 @@ fun MainScreen(
                 )
             }
 
+            // 格式化待命或執行中橫幅
+            when (val mode = state.formatMode) {
+                is FormatModeState.Armed -> {
+                    FormatArmedBanner(
+                        expectedUidHex = mode.expectedUidHex,
+                        customKeyHex = mode.customKeyHex,
+                        palette = palette,
+                        onCancel = onCancelFormatMode
+                    )
+                }
+                is FormatModeState.Formatting -> {
+                    FormattingProgressCard(
+                        current = mode.current,
+                        total = mode.total,
+                        palette = palette
+                    )
+                }
+                FormatModeState.Idle -> Unit
+            }
+
             // 即時掃描進度條
             if (state.isScanning) {
                 ScanningProgressCard(
@@ -197,9 +262,46 @@ fun MainScreen(
                         onSelectSector = onSelectSector
                     )
                 }
+                if (result.cardSpec.isLikelyMifareClassic &&
+                    result.sectors.isNotEmpty() &&
+                    state.formatMode is FormatModeState.Idle
+                ) {
+                    FormatCardActionSection(
+                        result = result,
+                        enabled = canStartFormat,
+                        palette = palette,
+                        onRequestFormat = {
+                            formatDialogSuggestedUid = result.uidHex
+                            showFormatConfirmDialog = true
+                        }
+                    )
+                }
                 ReadOnlyNoticeFooter(includeStandardPublicKeys = result.includedStandardPublicKeys)
             }
         }
+    }
+
+    // 格式化確認與選項對話框
+    if (showFormatConfirmDialog) {
+        FormatConfirmDialog(
+            suggestedUidHex = formatDialogSuggestedUid,
+            palette = palette,
+            onConfirm = { expectedUid, customKeyHex ->
+                showFormatConfirmDialog = false
+                onArmFormatMode(expectedUid, customKeyHex)
+            },
+            onDismiss = { showFormatConfirmDialog = false }
+        )
+    }
+
+    // 格式化完成詳細報告對話框
+    val formatReport = state.lastFormatReport
+    if (formatReport != null) {
+        FormatResultDialog(
+            report = formatReport,
+            palette = palette,
+            onDismiss = onDismissFormatReport
+        )
     }
 
     // 檢測設定與判定規則說明對話框
@@ -1088,9 +1190,9 @@ private fun ReadOnlyNoticeFooter(includeStandardPublicKeys: Boolean) {
         )
         Text(
             text = if (includeStandardPublicKeys) {
-                "唯讀檢測模式：僅驗證出廠預設（FF..FF）、MAD 與 NDEF 公開金鑰，不進行破解或寫入。"
+                "一般掃描為唯讀模式：僅驗證出廠預設（FF..FF）、MAD 與 NDEF 公開金鑰；除非手動進入「格式化」模式，否則不會寫入卡片。"
             } else {
-                "唯讀檢測模式：僅驗證出廠預設金鑰（FF FF FF FF FF FF），不進行破解或寫入。"
+                "一般掃描為唯讀模式：僅驗證出廠預設金鑰（FF FF FF FF FF FF）；除非手動進入「格式化」模式，否則不會寫入卡片。"
             },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1247,6 +1349,560 @@ private fun HistorySheetContent(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FormatArmedBanner(
+    expectedUidHex: String?,
+    customKeyHex: String?,
+    palette: StatusPalette,
+    onCancel: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "formatPulse")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "formatPulseScale"
+    )
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = palette.semiEncryptedBg),
+        border = BorderStroke(2.dp, palette.semiEncryptedFg)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .scale(pulseScale)
+                        .clip(CircleShape)
+                        .background(palette.semiEncryptedFg.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Nfc,
+                        contentDescription = null,
+                        tint = palette.semiEncryptedFg,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "格式化待命中：請貼近目標卡片",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.semiEncryptedFg
+                    )
+                    Text(
+                        text = "貼上後請保持靜止 2～3 秒直到震動完成，完成後將自動切回唯讀模式。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (expectedUidHex != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = "鎖定目標 UID：$expectedUidHex（感應到其他卡片會自動中止）",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.semiEncryptedFg
+                    )
+                }
+            } else {
+                Text(
+                    text = "⚠ 未鎖定特定 UID，請確認下一張貼近的卡片就是要格式化的卡片！",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.semiEncryptedFg
+                )
+            }
+
+            if (customKeyHex != null) {
+                Text(
+                    text = "已附加自訂金鑰：$customKeyHex",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            OutlinedButton(
+                onClick = onCancel,
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, palette.semiEncryptedFg),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = palette.semiEncryptedFg
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Cancel,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("取消格式化（返回唯讀檢測）", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormattingProgressCard(
+    current: Int,
+    total: Int,
+    palette: StatusPalette
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = palette.semiEncryptedBg),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.5.dp, palette.semiEncryptedFg)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "正在格式化並還原出廠金鑰，請勿移開卡片…",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.semiEncryptedFg
+                )
+                if (total > 0) {
+                    Text(
+                        text = "$current / $total",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        color = palette.semiEncryptedFg
+                    )
+                }
+            }
+            if (total > 0) {
+                LinearProgressIndicator(
+                    progress = { (current.toFloat() / total.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = palette.semiEncryptedFg
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = palette.semiEncryptedFg
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatCardActionSection(
+    result: ScanResult,
+    enabled: Boolean,
+    palette: StatusPalette,
+    onRequestFormat: () -> Unit
+) {
+    val hintText = when {
+        result.classification == EncryptionClassification.FULL_ENCRYPTED && !result.includedStandardPublicKeys ->
+            "此卡在純 FF..FF 模式下顯示全加密；若實際為 MAD/NDEF 公開金鑰或你持有自訂金鑰，仍可點此嘗試還原為出廠空卡（自動跳過 Block 0 UID）。"
+        result.classification == EncryptionClassification.FULL_ENCRYPTED ->
+            "全卡磁區目前均為未知加密金鑰；若你已從外部工具取得金鑰，可在格式化視窗輸入自訂金鑰以清空可寫磁區。"
+        else ->
+            "自動以 FF..FF、MAD（A0..A5）與 NDEF（D3..F7）公開金鑰解鎖可寫磁區，將資料清零並把金鑰／控制位還原為出廠預設（FF..FF / FF 07 80 69），不改寫 Block 0 UID。"
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, palette.semiEncryptedFg.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CleaningServices,
+                    contentDescription = null,
+                    tint = palette.semiEncryptedFg,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "格式化為出廠空卡",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = hintText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(
+                onClick = onRequestFormat,
+                enabled = enabled,
+                modifier = Modifier.fillMaxWidth(),
+                border = BorderStroke(1.dp, palette.semiEncryptedFg.copy(alpha = 0.7f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = palette.semiEncryptedFg
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CleaningServices,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("格式化此卡（UID：${result.uidHex}）", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatConfirmDialog(
+    suggestedUidHex: String?,
+    palette: StatusPalette,
+    onConfirm: (expectedUidHex: String?, customKeyHex: String?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var lockToUid by remember(suggestedUidHex) { mutableStateOf(suggestedUidHex != null) }
+    var customKeyInput by remember { mutableStateOf("") }
+
+    val customKeyParseResult = remember(customKeyInput) {
+        runCatching { M1AccessBits.parseOptionalHexKey(customKeyInput) }
+    }
+    val customKeyError = customKeyParseResult.exceptionOrNull()?.message
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = palette.semiEncryptedFg
+            )
+        },
+        title = {
+            Text(
+                text = "確認格式化為出廠空卡",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    color = palette.semiEncryptedBg,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = "此操作將永久清除所有可寫磁區的資料（清為 00），並將金鑰與存取控制位還原為出廠預設（FF FF FF FF FF FF / FF 07 80 69）。\n\n" +
+                            "• 自動嘗試 FF..FF、MAD（A0..A5）與 NDEF（D3..F7）公開金鑰。\n" +
+                            "• 絕不寫入 Sector 0 Block 0（UID 保持不變）。\n" +
+                            "• 未知加密金鑰或控制位鎖死的磁區將安全略過。\n" +
+                            "• 切勿對悠遊卡、一卡通或未備份之重要門禁卡執行！",
+                        modifier = Modifier.padding(12.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                if (suggestedUidHex != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { lockToUid = !lockToUid }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = lockToUid,
+                            onCheckedChange = { lockToUid = it }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "鎖定僅格式化目前卡片（建議）",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "UID：$suggestedUidHex",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = customKeyInput,
+                    onValueChange = { customKeyInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("選填：額外已知金鑰（12 位 Hex）") },
+                    placeholder = { Text("留空僅使用公開預設金鑰") },
+                    isError = customKeyError != null,
+                    supportingText = {
+                        Text(
+                            text = customKeyError ?: "NDEF / 公開金鑰卡片無需填寫，直接留空即可。"
+                        )
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = customKeyError == null,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                onClick = {
+                    val parsedBytes = customKeyParseResult.getOrNull()
+                    val formattedKeyHex = parsedBytes?.joinToString(" ") {
+                        "%02X".format(it.toInt() and 0xFF)
+                    }
+                    onConfirm(
+                        if (lockToUid) suggestedUidHex else null,
+                        formattedKeyHex
+                    )
+                }
+            ) {
+                Text("進入格式化待命")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FormatResultDialog(
+    report: FormatReport,
+    palette: StatusPalette,
+    onDismiss: () -> Unit
+) {
+    val (accentFg, accentBg, statusIcon) = when (report.overallStatus) {
+        FormatOverallStatus.SUCCESS ->
+            Triple(palette.unencryptedFg, palette.unencryptedBg, Icons.Rounded.CheckCircle)
+        FormatOverallStatus.PARTIAL_SUCCESS ->
+            Triple(palette.semiEncryptedFg, palette.semiEncryptedBg, Icons.Rounded.Warning)
+        FormatOverallStatus.UID_MISMATCH,
+        FormatOverallStatus.UNSUPPORTED,
+        FormatOverallStatus.FAILED ->
+            Triple(palette.fullEncryptedFg, palette.fullEncryptedBg, Icons.Rounded.ErrorOutline)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = statusIcon,
+                contentDescription = null,
+                tint = accentFg
+            )
+        },
+        title = {
+            Text(
+                text = report.overallStatus.title,
+                fontWeight = FontWeight.Bold,
+                color = accentFg
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    color = accentBg,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "UID：${report.uidHex} ・ ${report.cardTypeName}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentFg
+                        )
+                        Text(
+                            text = report.summaryMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                if (report.sectorResults.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (report.formattedCount > 0) {
+                            StatPill(
+                                label = "已格式化 ${report.formattedCount}",
+                                fg = palette.unencryptedFg,
+                                bg = palette.unencryptedBg
+                            )
+                        }
+                        if (report.alreadyBlankCount > 0) {
+                            StatPill(
+                                label = "原已空卡 ${report.alreadyBlankCount}",
+                                fg = palette.unencryptedFg,
+                                bg = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        }
+                        if (report.partialCount > 0) {
+                            StatPill(
+                                label = "部分完成 ${report.partialCount}",
+                                fg = palette.semiEncryptedFg,
+                                bg = palette.semiEncryptedBg
+                            )
+                        }
+                        if (report.skippedEncryptedCount > 0) {
+                            StatPill(
+                                label = "已加密略過 ${report.skippedEncryptedCount}",
+                                fg = palette.fullEncryptedFg,
+                                bg = palette.fullEncryptedBg
+                            )
+                        }
+                        if (report.skippedLockedCount > 0) {
+                            StatPill(
+                                label = "權限鎖定 ${report.skippedLockedCount}",
+                                fg = palette.semiEncryptedFg,
+                                bg = palette.semiEncryptedBg
+                            )
+                        }
+                        if (report.failedCount > 0) {
+                            StatPill(
+                                label = "失敗 ${report.failedCount}",
+                                fg = palette.fullEncryptedFg,
+                                bg = palette.fullEncryptedBg
+                            )
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        report.sectorResults.forEach { sector ->
+                            SectorFormatRow(sector = sector, palette = palette)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("完成")
+            }
+        }
+    )
+}
+
+@Composable
+private fun SectorFormatRow(
+    sector: SectorFormatResult,
+    palette: StatusPalette
+) {
+    val (fg, bg) = when (sector.status) {
+        SectorFormatStatus.FORMATTED,
+        SectorFormatStatus.ALREADY_BLANK -> palette.unencryptedFg to palette.unencryptedBg
+        SectorFormatStatus.PARTIAL,
+        SectorFormatStatus.SKIPPED_LOCKED -> palette.semiEncryptedFg to palette.semiEncryptedBg
+        SectorFormatStatus.SKIPPED_ENCRYPTED,
+        SectorFormatStatus.FAILED -> palette.fullEncryptedFg to palette.fullEncryptedBg
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "S%02d".format(sector.sectorIndex),
+            style = MaterialTheme.typography.labelMedium,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold
+        )
+        Surface(
+            color = bg,
+            shape = RoundedCornerShape(6.dp)
+        ) {
+            Text(
+                text = sector.status.shortLabel,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = fg
+            )
+        }
+        Text(
+            text = sector.detail,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

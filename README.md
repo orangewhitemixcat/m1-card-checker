@@ -1,8 +1,8 @@
 # M1 卡片型態檢測器（Android APK 獨立專案）
 
-使用 **Kotlin + Jetpack Compose (Material 3)** 製作的離線 NFC 唯讀檢測 App，用於快速判斷 MIFARE Classic（M1）卡片屬於 **無加密**、**半加密** 或 **全加密**。
+使用 **Kotlin + Jetpack Compose (Material 3)** 製作的離線 NFC M1 卡片工具，用於快速判斷 MIFARE Classic（M1）卡片屬於 **無加密**、**半加密** 或 **全加密**，並支援將使用公開標準金鑰（或使用者自備已知金鑰）的卡片**格式化還原為出廠空卡**。
 
-> 本專案為完全獨立的 Android 專案，無需任何網路權限。僅驗證 Android 官方 SDK 公開的出廠預設金鑰（`FF FF FF FF FF FF`，可選含 MAD／NDEF 公開金鑰），**不包含任何金鑰破解、字典爆破、寫入或複製功能**。
+> 本專案為完全獨立的 Android 專案，無需任何網路權限。平時維持安全的唯讀檢測模式；不包含任何未知金鑰破解或字典爆破功能。僅在使用者明確進入「格式化待命模式」並確認後，才會對可驗證且未鎖死控制位的磁區執行出廠空卡還原（絕不改寫 Sector 0 Block 0 卡號）。
 
 ## 主要功能
 
@@ -19,6 +19,10 @@
   - 以 4 欄網格呈現每個磁區（`S00`～`S15` 或 `S39`）的 Key A / Key B 狀態，點擊磁區即可查看細節。
 - **手機硬體相容性偵測**：
   - 若感應到 M1 卡片但手機 NFC 晶片不支援 `MifareClassic`（例如部分非 NXP NFC 晶片機型），會明確提示而非閃退。
+- **格式化為出廠空卡（v1.2.0 新增）**：
+  - 需手動確認進入「格式化待命模式」才執行寫入，並支援**鎖定目標 UID**（避免誤刷其他重要卡片）與選填**自訂已知金鑰**；離開前景自動解除待命。
+  - 自動以 `FF..FF`、`MAD (A0..A5)`、`NDEF (D3..F7)`（及選填金鑰）驗證各磁區，寫入前先校驗存取控制位（Access Bits），安全清空可寫資料塊為 `00` 並將尾塊還原為出廠預設（`FF FF FF FF FF FF / FF 07 80 69 / FF FF FF FF FF FF`），**自動跳過 Sector 0 Block 0（UID）**。
+  - 完成後顯示逐磁區狀態報告（已格式化／原已空卡／部分完成／已加密略過／權限鎖定），並自動重掃更新主畫面狀態。
 - **本次掃描紀錄**：
   - 自動保留最近 30 筆掃描紀錄，方便連續檢測多張卡片並快速比對。
 
@@ -34,9 +38,13 @@ m1-card-checker/
 │       ├── domain/
 │       │   ├── CardModels.kt             # 資料模型與公開預設金鑰定義
 │       │   ├── AtqaSakIdentifier.kt      # NXP AN10833 ATQA/SAK 卡片識別
-│       │   └── CardClassifier.kt         # 無加密 / 半加密 / 全加密 判定引擎
+│       │   ├── Block0Analyzer.kt         # Block 0 廠商區與 BCC/SAK 分析
+│       │   ├── CardClassifier.kt         # 無加密 / 半加密 / 全加密 判定引擎
+│       │   ├── M1AccessBits.kt           # Sector Trailer Access Bits 解析與驗證
+│       │   └── FormatModels.kt           # 格式化報告資料模型與摘要分類器
 │       ├── nfc/
-│       │   └── M1CardScanner.kt          # MifareClassic 逐磁區唯讀檢測
+│       │   ├── M1CardScanner.kt          # MifareClassic 逐磁區唯讀檢測
+│       │   └── M1CardFormatter.kt        # MifareClassic 出廠空卡安全格式化引擎
 │       └── ui/
 │           ├── MainViewModel.kt          # 掃描進度與歷史紀錄狀態管理
 │           ├── MainScreen.kt             # Material 3 介面與磁區狀態網格

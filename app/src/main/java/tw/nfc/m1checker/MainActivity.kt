@@ -38,7 +38,10 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
                     onToggleStandardPublicKeys = viewModel::setIncludeStandardPublicKeys,
                     onSelectHistoryItem = viewModel::selectHistoryItem,
                     onClearHistory = viewModel::clearHistory,
-                    onSelectSector = viewModel::selectSector
+                    onSelectSector = viewModel::selectSector,
+                    onArmFormatMode = viewModel::armFormatMode,
+                    onCancelFormatMode = viewModel::cancelFormatMode,
+                    onDismissFormatReport = viewModel::dismissFormatReport
                 )
             }
         }
@@ -69,6 +72,8 @@ class MainActivity : ComponentActivity(), NfcAdapter.ReaderCallback {
 
     override fun onPause() {
         super.onPause()
+        // 離開前景時自動解除格式化待命，避免返回 App 時忘記處於寫入模式而誤刷卡片
+        viewModel.cancelFormatMode()
         runCatching { nfcAdapter?.disableReaderMode(this) }
     }
 

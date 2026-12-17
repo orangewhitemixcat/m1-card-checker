@@ -1,16 +1,24 @@
 package tw.nfc.m1checker
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import tw.nfc.m1checker.domain.AtqaSakIdentifier
 import tw.nfc.m1checker.domain.Block0Analyzer
 import tw.nfc.m1checker.domain.CardClassifier
 import tw.nfc.m1checker.domain.EncryptionClassification
+import tw.nfc.m1checker.domain.FormatOverallStatus
+import tw.nfc.m1checker.domain.FormatResultClassifier
+import tw.nfc.m1checker.domain.KeyWritePermission
+import tw.nfc.m1checker.domain.M1AccessBits
 import tw.nfc.m1checker.domain.PublicKeyType
+import tw.nfc.m1checker.domain.SectorFormatResult
+import tw.nfc.m1checker.domain.SectorFormatStatus
 import tw.nfc.m1checker.domain.SectorResult
 
 class M1CardLogicTest {
@@ -264,5 +272,152 @@ class M1CardLogicTest {
         info!!
         assertTrue(info.chipHintTitle.contains("Infineon"))
         assertNull(info.sakAtqaMismatchWarning)
+    }
+
+    @Test
+    fun parseFactoryDefaultAccessBitsFF0780() {
+        val parsed = M1AccessBits.parseFromSectorTrailer(M1AccessBits.FACTORY_TRAILER_BYTES)
+        assertNotNull(parsed)
+        parsed!!
+        assertEquals("FF 07 80", parsed.rawAccessHex)
+        assertTrue(parsed.isFactoryTransportBits)
+        assertTrue(parsed.isKeyBReadableByKeyA)
+        assertEquals(KeyWritePermission.KEY_A_ONLY, parsed.trailerFullResetPermission)
+        assertEquals(KeyWritePermission.KEY_A_OR_B, parsed.dataBlockWritePermission(0, 4))
+        assertEquals(KeyWritePermission.KEY_A_OR_B, parsed.dataBlockWritePermission(1, 4))
+        assertEquals(KeyWritePermission.KEY_A_OR_B, parsed.dataBlockWritePermission(2, 4))
+        assertTrue(
+            M1AccessBits.isAlreadyFactoryTrailer(
+                trailerBlock = M1AccessBits.FACTORY_TRAILER_BYTES,
+                keyAIsFactoryDefault = true
+            )
+        )
+        assertFalse(
+            M1AccessBits.isAlreadyFactoryTrailer(
+                trailerBlock = M1AccessBits.FACTORY_TRAILER_BYTES,
+                keyAIsFactoryDefault = false
+            )
+        )
+    }
+
+    @Test
+    fun parseMadSector0AccessBits787788() {
+        val parsed = M1AccessBits.parseAccessBytes(0x78.toByte(), 0x77.toByte(), 0x88.toByte())
+        assertNotNull(parsed)
+        parsed!!
+        assertEquals("78 77 88", parsed.rawAccessHex)
+        assertFalse(parsed.isKeyBReadableByKeyA)
+        assertEquals(KeyWritePermission.KEY_B_ONLY, parsed.trailerFullResetPermission)
+        assertEquals(KeyWritePermission.KEY_B_ONLY, parsed.dataBlockWritePermission(0, 4))
+        assertEquals(KeyWritePermission.KEY_B_ONLY, parsed.dataBlockWritePermission(1, 4))
+        assertEquals(KeyWritePermission.KEY_B_ONLY, parsed.dataBlockWritePermission(2, 4))
+    }
+
+    @Test
+    fun parseNdefSectorAccessBits7F0788() {
+        val parsed = M1AccessBits.parseAccessBytes(0x7F.toByte(), 0x07.toByte(), 0x88.toByte())
+        assertNotNull(parsed)
+        parsed!!
+        assertEquals("7F 07 88", parsed.rawAccessHex)
+        assertFalse(parsed.isKeyBReadableByKeyA)
+        assertEquals(KeyWritePermission.KEY_B_ONLY, parsed.trailerFullResetPermission)
+        assertEquals(KeyWritePermission.KEY_A_OR_B, parsed.dataBlockWritePermission(0, 4))
+        assertEquals(KeyWritePermission.KEY_A_OR_B, parsed.dataBlockWritePermission(1, 4))
+        assertEquals(KeyWritePermission.KEY_A_OR_B, parsed.dataBlockWritePermission(2, 4))
+    }
+
+    @Test
+    fun parsePermanentlyLockedReadOnlyAccessBits078F0F() {
+        val parsed = M1AccessBits.parseAccessBytes(0x07.toByte(), 0x8F.toByte(), 0x0F.toByte())
+        assertNotNull(parsed)
+        parsed!!
+        assertEquals(KeyWritePermission.NEVER, parsed.trailerFullResetPermission)
+        assertEquals(KeyWritePermission.NEVER, parsed.dataBlockWritePermission(0, 4))
+        assertEquals(KeyWritePermission.NEVER, parsed.dataBlockWritePermission(1, 4))
+        assertEquals(KeyWritePermission.NEVER, parsed.dataBlockWritePermission(2, 4))
+    }
+
+    @Test
+    fun parseReadOnlyDataWithUnlockableTrailer0F078F() {
+        val parsed = M1AccessBits.parseAccessBytes(0x0F.toByte(), 0x07.toByte(), 0x8F.toByte())
+        assertNotNull(parsed)
+        parsed!!
+        assertEquals(KeyWritePermission.NEVER, parsed.dataBlockWritePermission(0, 4))
+        assertEquals(KeyWritePermission.KEY_B_ONLY, parsed.trailerFullResetPermission)
+    }
+
+    @Test
+    fun rejectCorruptedAccessBitsComplement() {
+        assertNull(M1AccessBits.parseAccessBytes(0xFF.toByte(), 0x07.toByte(), 0x81.toByte()))
+    }
+
+    @Test
+    fun map4kSixteenBlockSectorGroups() {
+        assertEquals(0, M1AccessBits.dataBlockAccessGroup(0, 16))
+        assertEquals(0, M1AccessBits.dataBlockAccessGroup(4, 16))
+        assertEquals(1, M1AccessBits.dataBlockAccessGroup(5, 16))
+        assertEquals(1, M1AccessBits.dataBlockAccessGroup(9, 16))
+        assertEquals(2, M1AccessBits.dataBlockAccessGroup(10, 16))
+        assertEquals(2, M1AccessBits.dataBlockAccessGroup(14, 16))
+    }
+
+    @Test
+    fun parseOptionalCustomHexKeyVariants() {
+        assertNull(M1AccessBits.parseOptionalHexKey(""))
+        assertNull(M1AccessBits.parseOptionalHexKey("   "))
+
+        val expected = byteArrayOf(
+            0xA0.toByte(), 0xA1.toByte(), 0xA2.toByte(),
+            0xA3.toByte(), 0xA4.toByte(), 0xA5.toByte()
+        )
+        assertArrayEquals(expected, M1AccessBits.parseOptionalHexKey("a0a1a2a3a4a5"))
+        assertArrayEquals(expected, M1AccessBits.parseOptionalHexKey("A0 A1 A2 A3 A4 A5"))
+        assertArrayEquals(expected, M1AccessBits.parseOptionalHexKey("A0:A1:A2:A3:A4:A5"))
+        assertArrayEquals(expected, M1AccessBits.parseOptionalHexKey("A0-A1-A2-A3-A4-A5"))
+
+        try {
+            M1AccessBits.parseOptionalHexKey("A0A1A2")
+            fail("Expected IllegalArgumentException for short key")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        try {
+            M1AccessBits.parseOptionalHexKey("ZZZZZZZZZZZZ")
+            fail("Expected IllegalArgumentException for non-hex key")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun summarizeFormatResultsAllStatuses() {
+        val allFormatted = (0 until 16).map { idx ->
+            SectorFormatResult(sectorIndex = idx, status = SectorFormatStatus.FORMATTED)
+        }
+        val (fullStatus, fullMsg) = FormatResultClassifier.summarize(16, allFormatted, interrupted = false)
+        assertEquals(FormatOverallStatus.SUCCESS, fullStatus)
+        assertTrue(fullMsg.contains("16"))
+
+        val mixedSemi = (0 until 16).map { idx ->
+            SectorFormatResult(
+                sectorIndex = idx,
+                status = if (idx < 8) SectorFormatStatus.FORMATTED else SectorFormatStatus.SKIPPED_ENCRYPTED
+            )
+        }
+        val (partialStatus, _) = FormatResultClassifier.summarize(16, mixedSemi, interrupted = false)
+        assertEquals(FormatOverallStatus.PARTIAL_SUCCESS, partialStatus)
+
+        val allEncrypted = (0 until 16).map { idx ->
+            SectorFormatResult(sectorIndex = idx, status = SectorFormatStatus.SKIPPED_ENCRYPTED)
+        }
+        val (failedStatus, _) = FormatResultClassifier.summarize(16, allEncrypted, interrupted = false)
+        assertEquals(FormatOverallStatus.FAILED, failedStatus)
+
+        val interruptedAfterSome = (0 until 4).map { idx ->
+            SectorFormatResult(sectorIndex = idx, status = SectorFormatStatus.FORMATTED)
+        }
+        val (interruptedPartial, _) = FormatResultClassifier.summarize(16, interruptedAfterSome, interrupted = true)
+        assertEquals(FormatOverallStatus.PARTIAL_SUCCESS, interruptedPartial)
     }
 }
