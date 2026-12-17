@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- 讀取 NFC 卡片資訊與 MIFARE Classic 預設金鑰驗證 -->
+    <uses-permission android:name="android.permission.NFC" />
+    <!-- 掃描完成輕微震動回饋 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- 設為 false 以便無 NFC 裝置也能安裝並顯示明確提示 -->
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@drawable/ic_launcher"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.M1CardChecker">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.M1CardChecker">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
