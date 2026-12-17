@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Nfc
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import tw.nfc.m1checker.domain.Block0Info
 import tw.nfc.m1checker.domain.CardClassifier
 import tw.nfc.m1checker.domain.EncryptionClassification
 import tw.nfc.m1checker.domain.ScanResult
@@ -179,6 +181,14 @@ fun MainScreen(
             } else {
                 ClassificationHeroCard(result = result, palette = palette)
                 CardMetadataCard(result = result)
+                if (result.block0Info != null) {
+                    Block0InfoCard(
+                        block0 = result.block0Info,
+                        palette = palette
+                    )
+                } else if (result.cardSpec.isLikelyMifareClassic && result.sectors.isNotEmpty()) {
+                    Block0UnavailableCard()
+                }
                 if (result.sectors.isNotEmpty()) {
                     SectorGridCard(
                         result = result,
@@ -642,6 +652,236 @@ private fun CardMetadataCard(result: ScanResult) {
                 label = "支援協定（Tech）",
                 value = result.techList.joinToString(" · ").ifEmpty { "-" },
                 monospace = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun Block0InfoCard(
+    block0: Block0Info,
+    palette: StatusPalette
+) {
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val tokens = block0.rawHex.split(" ")
+    val line1 = tokens.take(8).joinToString(" ")
+    val line2 = tokens.drop(8).joinToString(" ")
+    val mfgRangeLabel = if (block0.bccHex != null) "廠商區（Byte 8～15）" else "廠商區（Byte 10～15）"
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Memory,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Block 0 晶片特徵（參考）",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(block0.rawHex))
+                        Toast.makeText(context, "已複製 Block 0 原文", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "複製 Block 0",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // 晶片特徵推斷摘要
+            val isWarningHint = block0.bccValid == false
+            Surface(
+                color = if (isWarningHint) palette.semiEncryptedBg else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = block0.chipHintTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isWarningHint) palette.semiEncryptedFg else MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        text = block0.chipHintDetail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            // 若 Block 0 內紀錄的 SAK / ATQA 與感應回報不符，額外顯示提醒
+            if (block0.sakAtqaMismatchWarning != null) {
+                Surface(
+                    color = palette.semiEncryptedBg,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = palette.semiEncryptedFg,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = block0.sakAtqaMismatchWarning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.semiEncryptedFg
+                        )
+                    }
+                }
+            }
+
+            // 16 Bytes 原文（每行 8 Bytes，避免窄螢幕斷字）
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Block 0 原文（16 Bytes）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "00-07  $line1",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "08-15  $line2",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                InfoCell(
+                    label = "UID 結構",
+                    value = block0.uidStructureLabel,
+                    monospace = false,
+                    modifier = Modifier.weight(1f)
+                )
+                if (block0.bccHex != null && block0.bccValid != null) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "BCC 校驗",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (block0.bccValid) "${block0.bccHex} ✓ 正常" else "${block0.bccHex} ⚠ 異常",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (block0.bccValid) palette.unencryptedFg else palette.fullEncryptedFg
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = mfgRangeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = block0.manufacturerDataHex,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "ASCII：${block0.manufacturerDataAscii}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text(
+                text = "註：Block 0 在可改寫卡號卡片上可能遭修改，且 Android NFC 無法量測底層 PRNG 強弱，以上特徵僅供參考。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun Block0UnavailableCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Memory,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "Sector 0 已加密或受限，無法唯讀取得 Block 0 廠商區塊。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

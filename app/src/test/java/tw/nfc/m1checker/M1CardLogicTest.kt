@@ -2,9 +2,12 @@ package tw.nfc.m1checker
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tw.nfc.m1checker.domain.AtqaSakIdentifier
+import tw.nfc.m1checker.domain.Block0Analyzer
 import tw.nfc.m1checker.domain.CardClassifier
 import tw.nfc.m1checker.domain.EncryptionClassification
 import tw.nfc.m1checker.domain.PublicKeyType
@@ -129,5 +132,94 @@ class M1CardLogicTest {
                 scanInterrupted = true
             )
         )
+    }
+
+    @Test
+    fun analyze4ByteUidFudanBcdefghiBlock0() {
+        // UID: 5B F0 36 8B, BCC: 5B^F0^36^8B = 16, SAK: 08, ATQA(LSB): 04 00, Mfg: bcdefghi
+        val block0 = byteArrayOf(
+            0x5B, 0xF0.toByte(), 0x36, 0x8B.toByte(),
+            0x16, 0x08, 0x04, 0x00,
+            0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69
+        )
+        val info = Block0Analyzer.analyze(
+            block0Bytes = block0,
+            uidLengthBytes = 4,
+            reportedSakHex = "08",
+            reportedAtqaHex = "00 04"
+        )
+        assertNotNull(info)
+        info!!
+        assertEquals("16", info.bccHex)
+        assertEquals(true, info.bccValid)
+        assertEquals("08", info.block0SakHex)
+        assertEquals("00 04", info.block0AtqaHex)
+        assertEquals("bcdefghi", info.manufacturerDataAscii)
+        assertTrue(info.chipHintTitle.contains("FM11RF08"))
+        assertNull(info.sakAtqaMismatchWarning)
+    }
+
+    @Test
+    fun analyze4ByteUidInvalidBccAndMismatch() {
+        val block0 = byteArrayOf(
+            0x01, 0x02, 0x03, 0x04,
+            0xFF.toByte(), // 錯誤 BCC（正確應為 04）
+            0x18, 0x02, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        )
+        val info = Block0Analyzer.analyze(
+            block0Bytes = block0,
+            uidLengthBytes = 4,
+            reportedSakHex = "08",
+            reportedAtqaHex = "00 04"
+        )
+        assertNotNull(info)
+        info!!
+        assertEquals(false, info.bccValid)
+        assertTrue(info.chipHintTitle.contains("BCC 校驗異常"))
+        assertNotNull(info.sakAtqaMismatchWarning)
+    }
+
+    @Test
+    fun analyze7ByteUidNxpEv1() {
+        val block0 = byteArrayOf(
+            0x04, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+            0x08, 0x44, 0x00,
+            0x12, 0x34, 0x56, 0x78, 0x9A.toByte(), 0xBC.toByte()
+        )
+        val info = Block0Analyzer.analyze(
+            block0Bytes = block0,
+            uidLengthBytes = 7,
+            reportedSakHex = "08",
+            reportedAtqaHex = "00 44"
+        )
+        assertNotNull(info)
+        info!!
+        assertNull(info.bccHex)
+        assertNull(info.bccValid)
+        assertEquals("08", info.block0SakHex)
+        assertEquals("00 44", info.block0AtqaHex)
+        assertTrue(info.chipHintTitle.contains("NXP"))
+        assertNull(info.sakAtqaMismatchWarning)
+    }
+
+    @Test
+    fun analyze4ByteUidAllZeroManufacturerData() {
+        val block0 = byteArrayOf(
+            0x10, 0x20, 0x30, 0x40,
+            0x40, // 10^20^30^40 = 40
+            0x08, 0x04, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        )
+        val info = Block0Analyzer.analyze(
+            block0Bytes = block0,
+            uidLengthBytes = 4,
+            reportedSakHex = "08",
+            reportedAtqaHex = "00 04"
+        )
+        assertNotNull(info)
+        info!!
+        assertEquals(true, info.bccValid)
+        assertTrue(info.chipHintTitle.contains("全為 00"))
     }
 }

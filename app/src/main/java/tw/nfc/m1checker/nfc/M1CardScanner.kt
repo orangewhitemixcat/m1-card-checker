@@ -5,6 +5,8 @@ import android.nfc.TagLostException
 import android.nfc.tech.MifareClassic
 import android.nfc.tech.NfcA
 import tw.nfc.m1checker.domain.AtqaSakIdentifier
+import tw.nfc.m1checker.domain.Block0Analyzer
+import tw.nfc.m1checker.domain.Block0Info
 import tw.nfc.m1checker.domain.CardClassifier
 import tw.nfc.m1checker.domain.EncryptionClassification
 import tw.nfc.m1checker.domain.PublicKeyType
@@ -92,6 +94,7 @@ object M1CardScanner {
         }
 
         val sectorResults = mutableListOf<SectorResult>()
+        var block0Info: Block0Info? = null
         var interrupted = false
         var errorMessage: String? = null
 
@@ -112,6 +115,23 @@ object M1CardScanner {
                     keys = keysToTest,
                     isKeyA = false
                 )
+
+                // 當 Sector 0 具備預設／公開金鑰時，唯讀讀取 Block 0 出廠廠商區塊
+                if (sectorIndex == 0 && (keyAMatched != null || keyBMatched != null)) {
+                    val block0Bytes = readBlock0Safely(
+                        mifare = mifare,
+                        keyAMatched = keyAMatched,
+                        keyBMatched = keyBMatched
+                    )
+                    if (block0Bytes != null) {
+                        block0Info = Block0Analyzer.analyze(
+                            block0Bytes = block0Bytes,
+                            uidLengthBytes = uidBytes.size,
+                            reportedSakHex = sakHex,
+                            reportedAtqaHex = atqaHex
+                        )
+                    }
+                }
 
                 sectorResults += SectorResult(
                     sectorIndex = sectorIndex,
@@ -153,8 +173,38 @@ object M1CardScanner {
             totalSectors = sectorCount,
             sectors = sectorResults,
             includedStandardPublicKeys = includeStandardPublicKeys,
+            block0Info = block0Info,
             errorMessage = errorMessage
         )
+    }
+
+    private fun readBlock0Safely(
+        mifare: MifareClassic,
+        keyAMatched: PublicKeyType?,
+        keyBMatched: PublicKeyType?
+    ): ByteArray? {
+        // 剛結束 Key B 驗證：若 Key B 成功可直接嘗試讀 Block 0；否則改以 Key A 重新驗證後讀取
+        if (keyBMatched != null) {
+            val bytes = runCatching { mifare.readBlock(0) }.getOrNull()
+            if (bytes != null && bytes.size == 16) return bytes
+        }
+
+        if (keyAMatched != null) {
+            val bytes = runCatching {
+                if (tryAuthenticate(mifare, 0, keyAMatched.bytes, isKeyA = true)) {
+                    mifare.readBlock(0)
+                } else {
+                    null
+                }
+            }.getOrNull()
+            if (bytes != null && bytes.size == 16) return bytes
+        }
+
+        // 若讀取失敗（例如特殊存取權限位），確保後續磁區掃描連線正常
+        if (!mifare.isConnected) {
+            runCatching { mifare.connect() }
+        }
+        return null
     }
 
     private fun findMatchingPublicKey(

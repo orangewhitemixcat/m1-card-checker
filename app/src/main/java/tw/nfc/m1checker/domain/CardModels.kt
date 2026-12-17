@@ -107,6 +107,7 @@ data class ScanResult(
     val totalSectors: Int,
     val sectors: List<SectorResult>,
     val includedStandardPublicKeys: Boolean,
+    val block0Info: Block0Info? = null,
     val errorMessage: String? = null
 ) {
     val fullyDefaultSectorCount: Int

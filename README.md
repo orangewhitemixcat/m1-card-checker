@@ -13,6 +13,8 @@
 - **卡片硬體規格辨識（ATQA / SAK）**：
   - 自動識別 MIFARE Classic Mini / 1K (S50) / 4K (S70) / Plus，以及非 M1 卡（如 Ultralight、NTAG、DESFire、ISO-DEP CPU 卡、FeliCa 等）。
   - 顯示 UID（支援一鍵複製）、ATQA（NXP 標準位元組序）、SAK 與支援技術清單。
+- **Block 0 出廠廠商區塊解析（v1.1.0 新增）**：
+  - 當 Sector 0 使用預設金鑰（未加密）時，自動唯讀讀取 16 Bytes Block 0 原文（支援一鍵複製），驗證 4-Byte UID 的 BCC 校驗碼、比對 Block 0 與感應回報的 SAK/ATQA 一致性，並顯示 7-Byte UID ISO 製造商碼或常見廠商特徵（如復旦微電子 `FM11RF08` 的 `bcdefghi`、英飛凌 `SAK 88` 等）。
 - **磁區狀態視覺化網格**：
   - 以 4 欄網格呈現每個磁區（`S00`～`S15` 或 `S39`）的 Key A / Key B 狀態，點擊磁區即可查看細節。
 - **手機硬體相容性偵測**：
