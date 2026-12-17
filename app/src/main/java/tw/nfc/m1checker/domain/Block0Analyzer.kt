@@ -83,15 +83,17 @@ object Block0Analyzer {
         val bccValid = expectedBcc == actualBcc
         val bccHex = "%02X".format(Locale.US, actualBcc)
 
-        val sakByte = b[5].toInt() and 0xFF
-        val block0SakHex = "%02X".format(Locale.US, sakByte)
+        val block0SakByte = b[5].toInt() and 0xFF
+        val block0SakHex = "%02X".format(Locale.US, block0SakByte)
         val block0AtqaHex = "%02X %02X".format(Locale.US, b[7].toInt() and 0xFF, b[6].toInt() and 0xFF)
+        val reportedSakByte = reportedSakHex?.toIntOrNull(16)
 
         val mfgBytes = b.copyOfRange(8, 16)
         val mfgHex = AtqaSakIdentifier.formatBytesHex(mfgBytes)
         val mfgAscii = toPrintableAscii(mfgBytes)
 
         val mismatchWarning = buildMismatchWarning(
+            uidLengthBytes = 4,
             block0SakHex = block0SakHex,
             block0AtqaHex = block0AtqaHex,
             reportedSakHex = reportedSakHex,
@@ -99,7 +101,8 @@ object Block0Analyzer {
         )
 
         val (hintTitle, hintDetail) = infer4ByteChipHint(
-            sakByte = sakByte,
+            reportedSakByte = reportedSakByte,
+            block0SakByte = block0SakByte,
             mfgBytes = mfgBytes,
             bccValid = bccValid
         )
@@ -138,6 +141,7 @@ object Block0Analyzer {
         val mfgAscii = toPrintableAscii(mfgBytes)
 
         val mismatchWarning = buildMismatchWarning(
+            uidLengthBytes = 7,
             block0SakHex = block0SakHex,
             block0AtqaHex = block0AtqaHex,
             reportedSakHex = reportedSakHex,
@@ -175,7 +179,8 @@ object Block0Analyzer {
     }
 
     private fun infer4ByteChipHint(
-        sakByte: Int,
+        reportedSakByte: Int?,
+        block0SakByte: Int,
         mfgBytes: ByteArray,
         bccValid: Boolean
     ): Pair<String, String> {
@@ -186,10 +191,11 @@ object Block0Analyzer {
             )
         }
 
-        if (sakByte == 0x88) {
+        // 真正的英飛凌 M1 相容卡是在無線感應階段（RF SAK）直接回報 88
+        if (reportedSakByte == 0x88) {
             return Pair(
                 "Infineon（英飛凌）M1 1K 相容晶片",
-                "SAK 為 88，符合 Infineon SLE66R35 等 MIFARE Classic 1K 相容晶片特徵。"
+                "無線感應回報 SAK 為 88，符合 Infineon SLE66R35 等 MIFARE Classic 1K 相容晶片特徵。"
             )
         }
 
@@ -214,11 +220,38 @@ object Block0Analyzer {
             )
         }
 
-        // 部分復旦微批次在廠商區尾端帶有 1D 或 62 63 開頭特徵
         if (mfgBytes[0] == 0x62.toByte() && mfgBytes[1] == 0x63.toByte()) {
             return Pair(
                 "疑似復旦微電子（FM11RF08 系列特徵）",
                 "廠商區前兩位元組為 62 63（ASCII: bc），常見於復旦微電子相容晶片批次。"
+            )
+        }
+
+        val isNxpC820Pattern = mfgBytes[0] == 0xC8.toByte() &&
+            mfgBytes[2] == 0x00.toByte() &&
+            mfgBytes[3] == 0x20.toByte() &&
+            mfgBytes[4] == 0x00.toByte() &&
+            mfgBytes[5] == 0x00.toByte() &&
+            mfgBytes[6] == 0x00.toByte()
+
+        if (reportedSakByte == 0x08 && block0SakByte == 0x88 && isNxpC820Pattern) {
+            return Pair(
+                "NXP 原廠 M1 1K（4-Byte NUID 典型特徵）",
+                "感應回報 SAK 為 08、Block 0 第 5 位元組為 88，且廠商區符合 C8 xx 00 20 00 00 00 xx 格式，高度符合 NXP MF1S50 / Classic EV1 4-Byte NUID 原廠出廠格式。"
+            )
+        }
+
+        if (reportedSakByte == 0x08 && block0SakByte == 0x88) {
+            return Pair(
+                "疑似 NXP 原廠 M1 1K（4-Byte NUID / Byte5=88）",
+                "無線感應回報 SAK 為 08、Block 0 第 5 位元組存為 88，為部分 NXP 原廠 4-Byte NUID M1 1K 批次的正常出廠格式（並非英飛凌晶片）。"
+            )
+        }
+
+        if (isNxpC820Pattern) {
+            return Pair(
+                "NXP 原廠 M1 1K 常見出廠特徵",
+                "廠商區符合 C8 xx 00 20 00 00 00 xx 格式，常見於 NXP MIFARE Classic 1K 原廠批次。"
             )
         }
 
@@ -229,13 +262,23 @@ object Block0Analyzer {
     }
 
     private fun buildMismatchWarning(
+        uidLengthBytes: Int,
         block0SakHex: String,
         block0AtqaHex: String,
         reportedSakHex: String?,
         reportedAtqaHex: String?
     ): String? {
+        // NXP 原廠 4-Byte NUID M1 1K 常見 RF 回報 SAK=08 而 Block 0 Byte 5 為 88，屬正常出廠設計
+        val isNormalNxpByte588 = uidLengthBytes == 4 &&
+            reportedSakHex.equals("08", ignoreCase = true) &&
+            block0SakHex.equals("88", ignoreCase = true) &&
+            block0AtqaHex.equals("00 04", ignoreCase = true)
+
         val diffs = buildList {
-            if (reportedSakHex != null && !reportedSakHex.equals(block0SakHex, ignoreCase = true)) {
+            if (reportedSakHex != null &&
+                !reportedSakHex.equals(block0SakHex, ignoreCase = true) &&
+                !isNormalNxpByte588
+            ) {
                 add("SAK（感應回報 $reportedSakHex ≠ Block 0 紀錄 $block0SakHex）")
             }
             if (reportedAtqaHex != null && !reportedAtqaHex.equals(block0AtqaHex, ignoreCase = true)) {

@@ -222,4 +222,47 @@ class M1CardLogicTest {
         assertEquals(true, info.bccValid)
         assertTrue(info.chipHintTitle.contains("全為 00"))
     }
+
+    @Test
+    fun analyze4ByteUidNxpWithRfSak08AndBlock0Byte588() {
+        // RF 回報 SAK=08、Block 0 Byte 5=88 且廠商區為 C8 27 00 20 00 00 00 25（NXP 4B NUID 典型格式）
+        val block0 = byteArrayOf(
+            0x12, 0x34, 0x56, 0x78,
+            0x08, // 12^34^56^78 = 08
+            0x88.toByte(), 0x04, 0x00,
+            0xC8.toByte(), 0x27, 0x00, 0x20, 0x00, 0x00, 0x00, 0x25
+        )
+        val info = Block0Analyzer.analyze(
+            block0Bytes = block0,
+            uidLengthBytes = 4,
+            reportedSakHex = "08",
+            reportedAtqaHex = "00 04"
+        )
+        assertNotNull(info)
+        info!!
+        assertEquals(true, info.bccValid)
+        assertTrue(info.chipHintTitle.contains("NXP"))
+        assertFalse(info.chipHintTitle.contains("Infineon"))
+        assertNull(info.sakAtqaMismatchWarning)
+    }
+
+    @Test
+    fun analyze4ByteUidGenuineInfineonRfSak88() {
+        val block0 = byteArrayOf(
+            0x12, 0x34, 0x56, 0x78,
+            0x08, // 12^34^56^78 = 08
+            0x88.toByte(), 0x04, 0x00,
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88.toByte()
+        )
+        val info = Block0Analyzer.analyze(
+            block0Bytes = block0,
+            uidLengthBytes = 4,
+            reportedSakHex = "88",
+            reportedAtqaHex = "00 04"
+        )
+        assertNotNull(info)
+        info!!
+        assertTrue(info.chipHintTitle.contains("Infineon"))
+        assertNull(info.sakAtqaMismatchWarning)
+    }
 }
